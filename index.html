@@ -1,0 +1,975 @@
+import React, { useState, useMemo, useEffect } from 'react';
+import { Calculator, Home, Zap, Building, Plus, Trash2, Info, Save, Settings, Users, LayoutDashboard, Edit3, FileText, Printer, Check, Download, FileType, Building2, MoreVertical, Layers, XCircle, Hammer, Activity, Server, AlertTriangle, MapPin, RefreshCw } from 'lucide-react';
+
+// --- DADOS E PRESETS (Comuns a todas) ---
+
+const PRESETS_APARELHOS = [
+  { nome: "Chuveiro Elétrico", pot: 4500, cat: 'b1' },
+  { nome: "Chuveiro Elétrico (Potente)", pot: 5500, cat: 'b1' },
+  { nome: "Torneira Elétrica", pot: 3000, cat: 'b1' },
+  { nome: "Cafeteira Elétrica", pot: 600, cat: 'b1' },
+  { nome: "Boiler (50-100L)", pot: 1000, cat: 'b2' },
+  { nome: "Boiler (150-200L)", pot: 1250, cat: 'b2' },
+  { nome: "Boiler (300-350L)", pot: 2000, cat: 'b2' },
+  { nome: "Fogão Elétrico (por boca)", pot: 1500, cat: 'b3' },
+  { nome: "Forno Elétrico", pot: 1500, cat: 'b3' },
+  { nome: "Micro-ondas", pot: 1200, cat: 'b3' },
+  { nome: "Grill", pot: 1200, cat: 'b3' },
+  { nome: "Torradeira/Sanduicheira", pot: 800, cat: 'b3' },
+  { nome: "Máquina de Lavar Roupas", pot: 1000, cat: 'b4' },
+  { nome: "Secadora de Roupas", pot: 3500, cat: 'b4' },
+  { nome: "Lava-louças", pot: 1500, cat: 'b4' },
+  { nome: "Ferro Elétrico", pot: 1000, cat: 'b4' },
+  { nome: "Geladeira Simples", pot: 250, cat: 'b5' },
+  { nome: "Geladeira Duplex/FrostFree", pot: 400, cat: 'b5' },
+  { nome: "Freezer", pot: 400, cat: 'b5' },
+  { nome: "Televisor", pot: 150, cat: 'b5' },
+  { nome: "Computador", pot: 350, cat: 'b5' },
+  { nome: "Ventilador", pot: 100, cat: 'b5' },
+  { nome: "Liquidificador", pot: 200, cat: 'b5' },
+  { nome: "Batedeira", pot: 200, cat: 'b5' },
+  { nome: "Aspirador de Pó", pot: 1000, cat: 'b5' },
+];
+
+const PRESETS_AC = [
+  { btu: '7.000', pot: 740 },
+  { btu: '9.000', pot: 990 },
+  { btu: '12.000', pot: 1260 },
+  { btu: '18.000', pot: 2180 },
+  { btu: '24.000', pot: 2890 },
+  { btu: '30.000', pot: 3380 },
+  { btu: '36.000', pot: 4000 },
+  { btu: '42.000', pot: 4600 },
+];
+
+const PRESETS_MOTORES = [
+  { nome: "Bomba d'água (1/2 CV)", pot: 0.5, unit: 'cv' },
+  { nome: "Bomba d'água (1 CV)", pot: 1.0, unit: 'cv' },
+  { nome: "Bomba d'água (3 CV)", pot: 3.0, unit: 'cv' },
+  { nome: "Elevador (7.5 CV)", pot: 7.5, unit: 'cv' },
+  { nome: "Elevador (10 CV)", pot: 10.0, unit: 'cv' },
+  { nome: "Elevador (15 CV)", pot: 15.0, unit: 'cv' },
+  { nome: "Portão Eletrônico", pot: 0.33, unit: 'cv' },
+];
+
+const STANDARD_TRAFOS = [15, 30, 45, 75, 112.5, 150, 225, 300, 500, 750, 1000, 1250, 1500, 2000, 2500];
+
+// Conversão kW
+const convertToKw = (val: number, unit: string) => {
+    if (unit === 'cv') return val * 0.7355;
+    if (unit === 'hp') return val * 0.7457;
+    return val; 
+};
+
+// --- LOGICA MULTI-CONCESSIONÁRIA ---
+
+const UTILITIES = {
+    EQUATORIAL: {
+        name: "Equatorial (NT.00004)",
+        desc: "Padrão Pará/Maranhão/Piauí",
+        color: "#73152F", // Vinho Institucional
+        getApplianceFactor: (qtd: number, isHighPower: boolean) => {
+            if (qtd <= 0) return 0;
+            const lookup = qtd > 20 ? 20 : qtd;
+            const TABELA_7 = {
+                1: [0.80, 0.80], 2: [0.75, 0.65], 3: [0.70, 0.55], 4: [0.66, 0.50],
+                5: [0.62, 0.45], 6: [0.59, 0.43], 7: [0.56, 0.40], 8: [0.53, 0.36],
+                9: [0.51, 0.35], 10: [0.49, 0.34], 15: [0.40, 0.32], 20: [0.35, 0.28], 
+            };
+            const row = TABELA_7[lookup] || (qtd > 10 ? [0.40, 0.32] : [0.60, 0.45]);
+            return isHighPower ? row[1] : row[0];
+        },
+        getDiversityFactor: (n: number) => {
+            if (n <= 1) return 1.0;
+            if (n <= 5) return 1 + (n * 0.9);
+            if (n <= 10) return 9.64;
+            if (n <= 20) return 17.44;
+            if (n <= 30) return 23.0;
+            if (n <= 50) return 35.0;
+            if (n <= 100) return 60.0;
+            return n * 0.65; 
+        },
+        calcLightingDemand: (kw: number) => {
+            if (kw <= 10) return kw;
+            let d = 10;
+            if (kw > 10) d += Math.min(kw - 10, 110) * 0.2;
+            if (kw > 120) d += (kw - 120) * 0.1;
+            return d;
+        }
+    },
+    CPFL: {
+        name: "CPFL (GED 13)",
+        desc: "Padrão São Paulo/Sul",
+        color: "#0054A6", // Azul Institucional
+        getApplianceFactor: (qtd: number, isHighPower: boolean) => {
+            if (qtd <= 0) return 0;
+            if (qtd === 1) return isHighPower ? 1.0 : 0.8;
+            if (qtd === 2) return isHighPower ? 0.8 : 0.75;
+            if (qtd === 3) return 0.7;
+            if (qtd >= 4) return 0.6;
+            return 0.5;
+        },
+        getDiversityFactor: (n: number) => {
+            let fSimult = 1.0;
+            if (n >= 2 && n <= 4) fSimult = 0.9;
+            else if (n >= 5 && n <= 9) fSimult = 0.82;
+            else if (n >= 10 && n <= 19) fSimult = 0.75;
+            else if (n >= 20 && n <= 29) fSimult = 0.68;
+            else if (n >= 30 && n <= 39) fSimult = 0.62;
+            else if (n >= 40 && n <= 49) fSimult = 0.57;
+            else if (n >= 50) fSimult = 0.53;
+            return fSimult * n;
+        },
+        calcLightingDemand: (kw: number) => {
+            if (kw <= 3) return kw * 0.8; 
+            return (3 * 0.8) + ((kw - 3) * 0.4);
+        }
+    },
+    ENERGISA: {
+        name: "Energisa (NDU-001)",
+        desc: "Padrão Nacional",
+        color: "#F37021", // Laranja Energisa
+        getApplianceFactor: (qtd: number, isHighPower: boolean) => {
+            if (qtd <= 0) return 0;
+            if (qtd === 1) return 1.0;
+            if (qtd === 2) return 0.92;
+            if (qtd === 3) return 0.84;
+            if (qtd === 4) return 0.76;
+            if (qtd === 5) return 0.70;
+            if (qtd >= 6) return 0.65;
+            return 0.6;
+        },
+        getDiversityFactor: (n: number) => {
+            let f = 1.0;
+            if (n > 1 && n <= 2) f = 0.89;
+            else if (n <= 4) f = 0.78;
+            else if (n <= 8) f = 0.68;
+            else if (n <= 12) f = 0.61;
+            else if (n <= 16) f = 0.56;
+            else if (n <= 20) f = 0.53;
+            else if (n <= 30) f = 0.49;
+            else if (n <= 50) f = 0.44;
+            else if (n > 50) f = 0.40;
+            return f * n;
+        },
+        calcLightingDemand: (kw: number) => {
+            return kw * 0.85; 
+        }
+    },
+    CELESC: {
+        name: "Celesc (N-321.0001)",
+        desc: "Padrão Santa Catarina",
+        color: "#009640", // Verde Celesc
+        getApplianceFactor: (qtd: number, isHighPower: boolean) => {
+            if (qtd <= 0) return 0;
+            if (qtd === 1) return 1.0;
+            if (qtd === 2) return 0.9;
+            if (qtd === 3) return 0.85;
+            if (qtd === 4) return 0.8;
+            if (qtd >= 5) return 0.75;
+            return 0.7;
+        },
+        getDiversityFactor: (n: number) => {
+            let f = 1.0;
+            if (n >= 3 && n <= 5) f = 0.9;
+            else if (n <= 10) f = 0.85;
+            else if (n <= 20) f = 0.75;
+            else if (n <= 30) f = 0.70;
+            else if (n <= 50) f = 0.65;
+            else if (n > 50) f = 0.60;
+            return f * n; 
+        },
+        calcLightingDemand: (kw: number) => {
+            if (kw <= 1) return kw;
+            return 1 + ((kw - 1) * 0.9);
+        }
+    },
+    CEMIG: {
+        name: "CEMIG (ND-5.1/5.2)",
+        desc: "Padrão Minas Gerais",
+        color: "#E30613", // Vermelho CEMIG
+        getApplianceFactor: (qtd: number, isHighPower: boolean) => {
+            if (qtd <= 0) return 0;
+            const lookup = qtd > 20 ? 20 : qtd;
+            const TABELA = {
+                1: [0.80, 0.80], 2: [0.75, 0.65], 3: [0.70, 0.55], 4: [0.66, 0.50],
+                5: [0.62, 0.45], 6: [0.59, 0.43], 7: [0.56, 0.40], 8: [0.53, 0.36],
+                9: [0.51, 0.35], 10: [0.49, 0.34], 15: [0.40, 0.32], 20: [0.35, 0.28], 
+            };
+            const row = TABELA[lookup] || (qtd > 10 ? [0.40, 0.32] : [0.60, 0.45]);
+            return isHighPower ? row[1] : row[0];
+        },
+        getDiversityFactor: (n: number) => {
+            let f = 1.0;
+            if (n >= 3 && n <= 5) f = 0.92;
+            else if (n <= 10) f = 0.83;
+            else if (n <= 20) f = 0.72;
+            else if (n <= 30) f = 0.65;
+            else if (n <= 50) f = 0.58;
+            else if (n > 50) f = 0.53;
+            return f * n; 
+        },
+        calcLightingDemand: (kw: number) => {
+            if (kw <= 1) return kw * 0.86;
+            if (kw <= 2) return kw * 0.81;
+            if (kw <= 3) return kw * 0.76;
+            if (kw <= 4) return kw * 0.72;
+            if (kw <= 5) return kw * 0.68;
+            if (kw <= 10) return kw * 0.52;
+            return kw * 0.45;
+        }
+    },
+    COPEL: {
+        name: "COPEL (NTC 901100)",
+        desc: "Padrão Paraná",
+        color: "#F7941E", // Laranja Copel
+        getApplianceFactor: (qtd: number, isHighPower: boolean) => {
+            if (qtd <= 0) return 0;
+            const lookup = qtd > 20 ? 20 : qtd;
+            const TABELA = {
+                1: [0.80, 0.80], 2: [0.75, 0.65], 3: [0.70, 0.55], 4: [0.66, 0.50],
+                5: [0.62, 0.45], 6: [0.59, 0.43], 7: [0.56, 0.40], 8: [0.53, 0.36],
+                9: [0.51, 0.35], 10: [0.49, 0.34], 15: [0.40, 0.32], 20: [0.35, 0.28], 
+            };
+            const row = TABELA[lookup] || (qtd > 10 ? [0.40, 0.32] : [0.60, 0.45]);
+            return isHighPower ? row[1] : row[0];
+        },
+        getDiversityFactor: (n: number) => {
+            let f = 1.0;
+            if (n >= 2 && n <= 4) f = 0.9;
+            else if (n >= 5 && n <= 9) f = 0.82;
+            else if (n >= 10 && n <= 19) f = 0.75;
+            else if (n >= 20 && n <= 29) f = 0.68;
+            else if (n >= 30 && n <= 39) f = 0.62;
+            else if (n >= 40 && n <= 49) f = 0.57;
+            else if (n >= 50) f = 0.53;
+            return f * n; 
+        },
+        calcLightingDemand: (kw: number) => {
+            if (kw <= 1) return kw;
+            let d = 1;
+            d += (kw - 1) * 0.35; 
+            return d;
+        }
+    }
+};
+
+// --- TYPES ---
+
+type TowerType = { id: number; name: string; };
+type UnitType = {
+  id: number;
+  towerId: number | null; 
+  name: string;
+  quantity: number;
+  isCondo: boolean;
+  lightingKw: number;
+  outletsKw: number;
+  appliances: {id: number, nome: string, pot: number, qtd: number, cat: string}[];
+  acs: {id: number, btu: string, pot: number, qtd: number}[];
+  motors: {id: number, nome: string, power: number, unit: 'cv'|'hp'|'kw', qtd: number}[];
+  specialLoads: {id: number, nome: string, power: number, unit: 'cv'|'hp'|'kw', qtd: number, fd: number}[]; 
+};
+type TransformerType = { id: number; name: string; };
+
+// --- COMPONENTES UI ---
+
+const Card = ({ children, className = "", style = {} }) => (
+  <div className={`bg-white rounded-lg shadow-sm border border-slate-200 p-4 ${className}`} style={style}>
+    {children}
+  </div>
+);
+
+const SectionTitle = ({ icon: Icon, title, color }) => (
+  <div className="flex items-center gap-2 mb-4 text-[#101829] border-b pb-2 border-slate-200">
+    <Icon className="w-5 h-5" style={{ color: color }} />
+    <h3 className="font-semibold text-lg">{title}</h3>
+  </div>
+);
+
+// --- APP PRINCIPAL ---
+
+export default function App() {
+  const [utilityKey, setUtilityKey] = useState<'EQUATORIAL' | 'CPFL' | 'ENERGISA' | 'CELESC' | 'CEMIG' | 'COPEL'>('EQUATORIAL');
+  const [activeTab, setActiveTab] = useState<'editor' | 'substation' | 'report'>('editor');
+  
+  const currentNorm = UTILITIES[utilityKey];
+
+  const [towers, setTowers] = useState<TowerType[]>([{ id: 1, name: "Torre A" }]);
+  const [units, setUnits] = useState<UnitType[]>([
+    { 
+      id: 1, towerId: 1, name: 'Apto Tipo', quantity: 20, isCondo: false, 
+      lightingKw: 1.5, outletsKw: 2.0, appliances: [], acs: [], motors: [], specialLoads: []
+    },
+    { 
+      id: 2, towerId: null, name: 'Área Comum (Global)', quantity: 1, isCondo: true, 
+      lightingKw: 5.0, outletsKw: 2.0, appliances: [], acs: [], motors: [], specialLoads: []
+    }
+  ]);
+  const [transformers, setTransformers] = useState<TransformerType[]>([{ id: 1, name: "Trafo 1" }]);
+  const [loadAssignments, setLoadAssignments] = useState<{[key: string]: number}>({}); 
+  
+  const [manualDiversity, setManualDiversity] = useState<number | null>(null);
+  const [isEditingDiversity, setIsEditingDiversity] = useState(false);
+
+  const [selectedUnitId, setSelectedUnitId] = useState<number>(1);
+  
+  const selectedUnit = useMemo(() => {
+      let found = units.find(u => u.id === selectedUnitId);
+      if (!found && units.length > 0) found = units[0];
+      return found;
+  }, [units, selectedUnitId]);
+
+  useEffect(() => {
+      setManualDiversity(null);
+      setIsEditingDiversity(false);
+  }, [utilityKey]);
+
+
+  const calculateUnitDemand = (u: UnitType) => {
+    const totalKw = u.lightingKw + u.outletsKw;
+    let demIlum = currentNorm.calcLightingDemand(totalKw);
+
+    let demAparelhosW = 0;
+    let installedAparelhosW = 0;
+
+    const grupos = ['b1', 'b2', 'b3', 'b4', 'b5'];
+    grupos.forEach(cat => {
+        const itens = u.appliances.filter(a => a.cat === cat);
+        if (itens.length === 0) return;
+        
+        const groupInstalled = itens.reduce((acc, i) => acc + (i.pot * i.qtd), 0);
+        installedAparelhosW += groupInstalled;
+
+        const low = itens.filter(a => a.pot <= 3500);
+        const high = itens.filter(a => a.pot > 3500);
+
+        if (low.length > 0) {
+            const count = low.reduce((acc, i) => acc + i.qtd, 0);
+            const total = low.reduce((acc, i) => acc + (i.pot * i.qtd), 0);
+            const fd = u.isCondo ? 1.0 : currentNorm.getApplianceFactor(count, false);
+            demAparelhosW += total * fd;
+        }
+        if (high.length > 0) {
+            const count = high.reduce((acc, i) => acc + i.qtd, 0);
+            const total = high.reduce((acc, i) => acc + (i.pot * i.qtd), 0);
+            const fd = u.isCondo ? 1.0 : currentNorm.getApplianceFactor(count, true);
+            demAparelhosW += total * fd;
+        }
+    });
+
+    const totalW_AC = u.acs.reduce((acc, i) => acc + (i.pot * i.qtd), 0);
+    const demAC = (totalW_AC / 1000) * (u.isCondo ? 1.0 : 0.7);
+
+    let motorsList: number[] = [];
+    u.motors.forEach(m => {
+        const kw = convertToKw(m.power, m.unit);
+        for(let i=0; i<m.qtd; i++) motorsList.push(kw);
+    });
+    motorsList.sort((a,b) => b - a);
+    
+    let installedMotorsKw = motorsList.reduce((acc, v) => acc + v, 0);
+    let demMotorsKw = 0;
+    if (motorsList.length > 0) {
+        demMotorsKw += motorsList[0] * 1.0; 
+        for (let i = 1; i < motorsList.length; i++) demMotorsKw += motorsList[i] * 0.7;
+    }
+
+    let installedSpecialKw = 0;
+    let demSpecialKw = 0;
+    u.specialLoads.forEach(s => {
+        const powerInKw = convertToKw(s.power, s.unit);
+        const total = powerInKw * s.qtd;
+        installedSpecialKw += total;
+        demSpecialKw += total * (s.fd / 100);
+    });
+
+    const totalInstalledKw = u.lightingKw + u.outletsKw + (installedAparelhosW/1000) + (totalW_AC/1000) + installedMotorsKw + installedSpecialKw;
+    const totalDemandKVA = demIlum + (demAparelhosW / 1000) + demAC + demMotorsKw + demSpecialKw;
+    
+    return { 
+        demIlum, 
+        demAparelhos: demAparelhosW/1000, 
+        demAC,
+        demMotorsKw,
+        demSpecialKw,
+        totalDemandKVA,
+        totalInstalledKw,
+        details: {
+            installedAparelhosKw: installedAparelhosW/1000,
+            installedACKw: totalW_AC/1000,
+            installedMotorsKw,
+            installedSpecialKw
+        }
+    };
+  };
+
+  const calculateGroupResults = (units: UnitType[], overrideDiversity?: number | null) => {
+      let totalAptos = 0;
+      let weightedDemandSum = 0;
+      let condoDemandSum = 0;
+      let totalInstalledLoad = 0;
+
+      units.forEach(u => {
+        const calc = calculateUnitDemand(u);
+        totalInstalledLoad += calc.totalInstalledKw * u.quantity;
+
+        if (u.isCondo) {
+          condoDemandSum += calc.totalDemandKVA * u.quantity;
+        } else {
+          totalAptos += u.quantity;
+          weightedDemandSum += calc.totalDemandKVA * u.quantity;
+        }
+      });
+
+      const averageDemand = totalAptos > 0 ? weightedDemandSum / totalAptos : 0;
+      
+      let fd = currentNorm.getDiversityFactor(totalAptos);
+      let isManual = false;
+      
+      if (overrideDiversity !== undefined && overrideDiversity !== null) {
+          fd = overrideDiversity;
+          isManual = true;
+      }
+      
+      const D1_Final = averageDemand * fd; 
+      const D_Total = (D1_Final * 1.2) + condoDemandSum;
+
+      return { totalAptos, averageDemand, fd, isManual, D1_Final, condoDemandSum, D_Total, totalInstalledLoad };
+  };
+
+  const results = useMemo(() => {
+    const perTower = towers.map(tower => {
+        const towerUnits = units.filter(u => u.towerId === tower.id && !u.isCondo);
+        const res = calculateGroupResults(towerUnits);
+        return { tower, ...res };
+    });
+
+    const globalRes = calculateGroupResults(units, manualDiversity);
+
+    const perTrafo = transformers.map(trafo => {
+        let demandKVA = 0;
+        let assignedItems: string[] = [];
+
+        perTower.forEach(pt => {
+            const assignmentKey = `tower_${pt.tower.id}`;
+            const assignedTrafoId = loadAssignments[assignmentKey] || 1; 
+            if (assignedTrafoId === trafo.id) {
+                demandKVA += pt.D_Total; 
+                assignedItems.push(pt.tower.name);
+            }
+        });
+
+        const condoAssignmentKey = 'condo';
+        const assignedCondoTrafoId = loadAssignments[condoAssignmentKey] || 1;
+        if (assignedCondoTrafoId === trafo.id) {
+            demandKVA += globalRes.condoDemandSum;
+            assignedItems.push("Carga Condomínio");
+        }
+
+        const standard = STANDARD_TRAFOS.find(k => k >= demandKVA) || STANDARD_TRAFOS[STANDARD_TRAFOS.length-1];
+        const loading = (demandKVA / standard) * 100;
+
+        return { trafo, demandKVA, assignedItems, standard, loading };
+    });
+
+    return { perTower, globalRes, perTrafo };
+  }, [units, towers, transformers, loadAssignments, utilityKey, manualDiversity]); 
+
+  const showSubstation = results.globalRes.D_Total > 300;
+
+  useEffect(() => {
+      if (activeTab === 'substation' && !showSubstation) {
+          setActiveTab('editor');
+      }
+  }, [showSubstation, activeTab]);
+
+  const addTower = () => { const newId = Date.now(); setTowers([...towers, { id: newId, name: `Torre ${String.fromCharCode(65 + towers.length)}` }]); };
+  const deleteTower = (towerId: number) => { if (towers.length <= 1) return; setUnits(units.filter(u => u.towerId !== towerId)); setTowers(towers.filter(t => t.id !== towerId)); if (selectedUnit && selectedUnit.towerId === towerId) { const remaining = units.filter(u => u.towerId !== towerId); if (remaining.length > 0) setSelectedUnitId(remaining[0].id); else setSelectedUnitId(0); } };
+  const updateTowerName = (id: number, name: string) => { setTowers(towers.map(t => t.id === id ? { ...t, name } : t)); };
+  const addApartment = (towerId: number) => { const newId = Date.now(); setUnits([...units, { id: newId, towerId, name: `Novo Apto`, quantity: 1, isCondo: false, lightingKw: 0, outletsKw: 0, appliances: [], acs: [], motors: [], specialLoads: [] }]); setSelectedUnitId(newId); };
+  const addCondoUnit = () => { const newId = Date.now(); setUnits([...units, { id: newId, towerId: null, name: `Nova Carga Condo`, quantity: 1, isCondo: true, lightingKw: 0, outletsKw: 0, appliances: [], acs: [], motors: [], specialLoads: [] }]); setSelectedUnitId(newId); };
+  const removeUnitType = (id: number) => { const newUnits = units.filter(u => u.id !== id); setUnits(newUnits); if (selectedUnitId === id) { if (newUnits.length > 0) setSelectedUnitId(newUnits[0].id); else setSelectedUnitId(0); } };
+  const updateSelectedUnit = (field: string, val: any) => { if (!selectedUnit) return; let updatedUnit = { ...selectedUnit, [field]: val }; if (field === 'isCondo') { if (val === true) updatedUnit.towerId = null; else updatedUnit.towerId = towers[0].id; } setUnits(units.map(u => u.id === selectedUnit.id ? updatedUnit : u)); };
+  const addItem = (field: 'appliances'|'acs'|'motors'|'specialLoads', item: any) => { if (!selectedUnit) return; setUnits(units.map(u => u.id === selectedUnit.id ? { ...u, [field]: [...u[field], item] } : u)); };
+  const updateItem = (field: 'appliances'|'acs'|'motors'|'specialLoads', id: number, key: string, val: any) => { if (!selectedUnit) return; setUnits(units.map(u => u.id === selectedUnit.id ? { ...u, [field]: u[field].map(i => i.id === id ? {...i, [key]: val} : i) } : u)); };
+  const removeItem = (field: 'appliances'|'acs'|'motors'|'specialLoads', id: number) => { if (!selectedUnit) return; setUnits(units.map(u => u.id === selectedUnit.id ? { ...u, [field]: u[field].filter(i => i.id !== id) } : u)); };
+  const addAppliance = (presetName?: string) => { const newItem = presetName ? { ...PRESETS_APARELHOS.find(p => p.nome === presetName)!, id: Date.now(), qtd: 1 } : { id: Date.now(), nome: 'Item Manual', pot: 100, qtd: 1, cat: 'b5' }; addItem('appliances', newItem); };
+  const addAC = (btu: string, pot: number) => { addItem('acs', { id: Date.now(), btu, pot, qtd: 1 }); };
+  const addMotor = (presetName?: string) => { if (presetName) { const p = PRESETS_MOTORES.find(x => x.nome === presetName); if(p) addItem('motors', { id: Date.now(), nome: p.nome, power: p.pot, unit: p.unit, qtd: 1 }); } else { addItem('motors', { id: Date.now(), nome: 'Motor Genérico', power: 1.0, unit: 'cv', qtd: 1 }); } };
+  const addSpecial = () => { addItem('specialLoads', { id: Date.now(), nome: 'Outra Carga', power: 1.0, unit: 'kw', qtd: 1, fd: 100 }); };
+  const addTrafo = () => { const newId = Date.now(); setTransformers([...transformers, { id: newId, name: `Trafo ${transformers.length + 1}` }]); };
+  const removeTrafo = (id: number) => { if (transformers.length <= 1) return; setTransformers(transformers.filter(t => t.id !== id)); };
+  const assignLoad = (key: string, trafoId: number) => { setLoadAssignments({ ...loadAssignments, [key]: trafoId }); };
+
+  const exportToDoc = () => {
+    const reportElement = document.getElementById('report-content');
+    if (!reportElement) return;
+    const header = `<html xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:w='urn:schemas-microsoft-com:office:word' xmlns='http://www.w3.org/TR/REC-html40'><head><meta charset='utf-8'><title>Memorial</title><style>body{font-family:'Calibri',sans-serif;font-size:11pt}table{width:100%;border-collapse:collapse;margin-bottom:20px}th{background-color:#f0f0f0;border-bottom:2px solid #ccc;padding:5px;text-align:left}td{border-bottom:1px solid #eee;padding:5px}h2{color:${currentNorm.color};border-bottom:2px solid ${currentNorm.color};padding-bottom:5px}h3{color:#101829;margin-top:20px;border-bottom:1px solid #ccc}.total-row{font-weight:bold;background-color:#f8fafc}</style></head><body>`;
+    const sourceHTML = header + reportElement.innerHTML + "</body></html>";
+    const blob = new Blob(['\ufeff', sourceHTML], { type: 'application/msword' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = `Memorial_Demanda_${utilityKey}.doc`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  const ReportRow = ({ label, installed, demand, details }: any) => (
+    <tr className="border-b border-slate-100 last:border-0 hover:bg-slate-50">
+        <td className="py-2 pl-2 text-sm text-[#101829] font-medium">{label}</td>
+        <td className="py-2 text-sm text-right font-mono text-slate-500">{installed}</td>
+        <td className="py-2 text-xs text-center text-slate-400">{details || '-'}</td>
+        <td className="py-2 pr-2 text-sm text-right font-mono font-bold" style={{ color: currentNorm.color }}>{demand}</td>
+    </tr>
+  );
+
+  return (
+    <div className="min-h-screen bg-[#F8F8F8] font-sans text-[#101829] flex flex-col">
+       <style>{`
+        @media print {
+            @page { margin: 1.5cm; size: A4; }
+            body { background: white !important; -webkit-print-color-adjust: exact; }
+            header, aside, .tab-buttons, .no-print { display: none !important; }
+            main { max-width: 100% !important; width: 100% !important; margin: 0 !important; padding: 0 !important; }
+            .report-container { box-shadow: none !important; border: none !important; }
+            .break-inside-avoid { page-break-inside: avoid; }
+        }
+      `}</style>
+
+      {/* HEADER DINÂMICO */}
+      <header style={{ backgroundColor: currentNorm.color }} className="text-white p-4 shadow-lg sticky top-0 z-50 no-print transition-colors duration-500">
+        <div className="max-w-7xl mx-auto flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <Calculator className="w-8 h-8" />
+            <div>
+              <h1 className="text-xl font-bold">Cálculo de Demanda Elétrica</h1>
+              <div className="flex items-center gap-2">
+                  <MapPin className="w-3 h-3 text-white/70"/>
+                  <select 
+                    value={utilityKey} 
+                    onChange={(e) => setUtilityKey(e.target.value as any)}
+                    className="text-xs bg-black/20 border-none rounded text-white focus:ring-0 cursor-pointer font-bold uppercase tracking-wider"
+                  >
+                      <option value="EQUATORIAL">Equatorial</option>
+                      <option value="CPFL">CPFL (GED 13)</option>
+                      <option value="ENERGISA">Energisa (NDU)</option>
+                      <option value="CELESC">Celesc (N-321)</option>
+                      <option value="CEMIG">CEMIG (ND-5.1)</option>
+                      <option value="COPEL">COPEL (NTC 901100)</option>
+                  </select>
+              </div>
+            </div>
+          </div>
+          
+          <div className="flex gap-2 bg-black/20 p-1 rounded-lg tab-buttons">
+             <button onClick={() => setActiveTab('editor')} className={`flex items-center gap-2 px-4 py-1.5 rounded-md text-sm font-medium transition ${activeTab === 'editor' ? 'bg-white shadow' : 'text-white/70 hover:bg-black/10'}`} style={activeTab === 'editor' ? { color: currentNorm.color } : {}}>
+                <Edit3 className="w-4 h-4"/> Editor
+             </button>
+             {showSubstation && (
+                 <button onClick={() => setActiveTab('substation')} className={`flex items-center gap-2 px-4 py-1.5 rounded-md text-sm font-medium transition ${activeTab === 'substation' ? 'bg-white shadow' : 'text-white/70 hover:bg-black/10'}`} style={activeTab === 'substation' ? { color: currentNorm.color } : {}}>
+                    <Server className="w-4 h-4"/> Subestação
+                 </button>
+             )}
+             <button onClick={() => setActiveTab('report')} className={`flex items-center gap-2 px-4 py-1.5 rounded-md text-sm font-medium transition ${activeTab === 'report' ? 'bg-white shadow' : 'text-white/70 hover:bg-black/10'}`} style={activeTab === 'report' ? { color: currentNorm.color } : {}}>
+                <FileText className="w-4 h-4"/> Relatório
+             </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="flex-grow max-w-7xl mx-auto w-full p-4">
+        
+        {activeTab === 'editor' && (
+             <div className="grid grid-cols-12 gap-6 animate-in fade-in duration-300">
+                {/* SIDEBAR */}
+                <aside className="col-span-12 md:col-span-3 lg:col-span-3 space-y-6">
+                    
+                    {/* LISTAGEM POR TORRES */}
+                    <div className="space-y-6">
+                        <div className="flex justify-between items-center px-1 border-b border-slate-200 pb-2">
+                             <h2 className="font-bold text-[#101829] flex items-center gap-2">
+                                <Building2 className="w-4 h-4" style={{ color: currentNorm.color }}/> Torres (Aptos)
+                            </h2>
+                            <button onClick={addTower} className="text-xs text-white px-2 py-1 rounded flex items-center gap-1 transition-colors" style={{ backgroundColor: currentNorm.color }} title="Nova Torre">
+                                <Plus className="w-3 h-3"/> Torre
+                            </button>
+                        </div>
+
+                        {towers.map(tower => (
+                            <div key={tower.id} className="bg-white rounded-lg p-2 relative group-tower shadow-sm border border-slate-100">
+                                <div className="flex justify-between items-center mb-2 px-1">
+                                    <input 
+                                        type="text" value={tower.name} onChange={(e) => updateTowerName(tower.id, e.target.value)}
+                                        className="bg-transparent font-bold text-sm text-[#101829] w-32 border-b border-transparent outline-none focus:border-current"
+                                        style={{ borderColor: 'transparent' }}
+                                    />
+                                    <div className="flex gap-1">
+                                         <button onClick={() => addApartment(tower.id)} className="text-xs text-white px-1.5 py-0.5 rounded transition-colors" style={{ backgroundColor: currentNorm.color }}><Plus className="w-3 h-3"/></button>
+                                         <button onClick={() => deleteTower(tower.id)} disabled={towers.length <= 1} className={`text-xs px-1 ${towers.length <= 1 ? 'text-slate-300' : 'text-slate-400 hover:text-red-500'}`}><Trash2 className="w-3 h-3"/></button>
+                                    </div>
+                                </div>
+                                <div className="space-y-2 pl-2 border-l-2 border-slate-100">
+                                    {units.filter(u => u.towerId === tower.id).map(u => (
+                                        <div key={u.id} onClick={() => setSelectedUnitId(u.id)} className={`p-2 pr-6 rounded border cursor-pointer transition-all relative group ${selectedUnitId === u.id ? 'bg-[#F8F8F8] ring-1' : 'bg-white border-slate-200'}`} style={selectedUnitId === u.id ? { borderColor: currentNorm.color, ringColor: currentNorm.color } : {}}>
+                                            <div className="flex justify-between items-start"><h3 className="font-bold text-xs truncate w-24 text-[#101829]">{u.name}</h3>
+                                            <span 
+                                                className={`px-1.5 py-0.5 rounded uppercase font-bold border ${u.isCondo ? 'bg-[#101829]/10' : 'bg-current/10'}`} 
+                                                style={{ 
+                                                    fontSize: '10px', 
+                                                    color: !u.isCondo ? currentNorm.color : '#101829', 
+                                                    borderColor: !u.isCondo ? currentNorm.color : '#cbd5e1' 
+                                                }}
+                                            >
+                                                {u.isCondo ? 'D2' : 'Res.'}
+                                            </span>
+                                            </div>
+                                            <div className="flex justify-between items-end mt-1"><div className="text-[10px] text-slate-500">Qtd: {u.quantity}</div><div className="text-[10px] font-mono font-semibold text-[#101829]">{calculateUnitDemand(u).totalDemandKVA.toFixed(1)} kVA</div></div>
+                                            <button onClick={(e) => { e.stopPropagation(); removeUnitType(u.id); }} className="absolute top-1 right-1 text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity p-1 rounded-full hover:bg-red-50" style={{ color: currentNorm.color }}><XCircle className="w-4 h-4"/></button>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+
+                    {/* LISTAGEM CONDOMINIO */}
+                    <div className="space-y-3 pt-4 border-t border-slate-200">
+                        <div className="flex justify-between items-center px-1">
+                             <h2 className="font-bold text-[#101829] flex items-center gap-2"><Layers className="w-4 h-4 text-[#101829]"/> Cargas do Condomínio</h2>
+                            <button onClick={addCondoUnit} className="text-xs bg-[#101829] text-white px-2 py-1 rounded hover:bg-slate-800 flex items-center gap-1"><Plus className="w-3 h-3"/> Carga</button>
+                        </div>
+                        <div className="space-y-2">
+                            {units.filter(u => u.isCondo).map(u => (
+                                <div key={u.id} onClick={() => setSelectedUnitId(u.id)} className={`p-2 pr-6 rounded border cursor-pointer transition-all relative group ${selectedUnitId === u.id ? 'bg-[#F8F8F8] border-[#101829] ring-1 ring-[#101829]' : 'bg-white border-slate-200 hover:border-[#101829]/50'}`}>
+                                    <div className="flex justify-between items-start"><h3 className="font-bold text-xs truncate w-32 text-[#101829]">{u.name}</h3><span className="text-[10px] font-bold uppercase px-1 rounded bg-[#101829]/10 text-[#101829]">D2</span></div>
+                                    <div className="flex justify-between items-end mt-1"><div className="text-[10px] text-slate-500">Global</div><div className="text-[10px] font-mono font-semibold text-[#101829]">{calculateUnitDemand(u).totalDemandKVA.toFixed(1)} kVA</div></div>
+                                    <button onClick={(e) => { e.stopPropagation(); removeUnitType(u.id); }} className="absolute top-1 right-1 text-slate-400 hover:text-red-600 hover:bg-red-50 p-1 rounded-full transition-colors z-20"><XCircle className="w-4 h-4"/></button>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+
+                    {/* MINI SUMMARY */}
+                    <div className="bg-[#101829] text-white rounded-lg p-4 mt-6 shadow-lg">
+                        <h3 className="font-bold text-sm border-b border-slate-700 pb-2 mb-3 flex items-center gap-2"><Zap className="w-4 h-4" style={{ color: currentNorm.color }}/> Global (Entrada)</h3>
+                        <div className="space-y-2 text-sm">
+                            <div className="flex justify-between"><span className="text-slate-400">Total Torres</span><span className="font-mono">{towers.length}</span></div>
+                            <div className="flex justify-between"><span className="text-slate-400">Total Aptos</span><span className="font-mono">{results.globalRes.totalAptos}</span></div>
+                            
+                            {/* DIVERSIDADE GLOBAL EDITÁVEL */}
+                            <div className="flex justify-between items-center group">
+                                <span className="text-slate-400">F. Div. Global</span>
+                                <div className="flex items-center gap-2">
+                                    {isEditingDiversity ? (
+                                        <input 
+                                            type="number" 
+                                            value={manualDiversity ?? results.globalRes.fd}
+                                            onChange={(e) => setManualDiversity(parseFloat(e.target.value))}
+                                            onBlur={() => setIsEditingDiversity(false)}
+                                            autoFocus
+                                            className="w-16 p-0.5 text-right text-black rounded text-xs font-mono"
+                                            step="0.01"
+                                        />
+                                    ) : (
+                                        <span className={`font-mono ${results.globalRes.isManual ? 'text-yellow-400 font-bold underline' : ''}`} style={{ color: !results.globalRes.isManual ? currentNorm.color : undefined }}>
+                                            {results.globalRes.fd.toFixed(2)}
+                                        </span>
+                                    )}
+                                    <button onClick={() => setIsEditingDiversity(true)} className="text-slate-500 hover:text-white p-1 rounded hover:bg-white/10" title="Editar Fator de Diversidade Manualmente">
+                                        <Edit3 className="w-3 h-3"/>
+                                    </button>
+                                    {results.globalRes.isManual && (
+                                        <button onClick={() => setManualDiversity(null)} className="text-red-400 hover:text-white p-1 rounded hover:bg-white/10" title="Resetar para Tabela Padrão">
+                                            <RefreshCw className="w-3 h-3"/>
+                                        </button>
+                                    )}
+                                </div>
+                            </div>
+
+                            <div className="flex justify-between items-center text-lg font-bold border-t border-slate-700 pt-2 mt-2"><span>TOTAL</span><span style={{ color: currentNorm.color }}>{results.globalRes.D_Total.toFixed(1)} kVA</span></div>
+                        </div>
+                        {!showSubstation && results.globalRes.D_Total > 0 && (
+                            <div className="mt-3 text-[10px] text-slate-400 text-center bg-slate-800 p-2 rounded flex items-center justify-center gap-2">
+                                <Info className="w-3 h-3"/> Demanda {'<'} 300 kVA: Baixa Tensão
+                            </div>
+                        )}
+                        {utilityKey === 'COPEL' && (
+                            <div className="mt-2 text-[9px] text-orange-200 text-center italic border-t border-white/10 pt-2">
+                                * COPEL: Fator de diversidade editável para flexibilidade de projeto (NTC 901100).
+                            </div>
+                        )}
+                    </div>
+                </aside>
+
+                {/* MAIN EDITOR */}
+                <div className="col-span-12 md:col-span-9 lg:col-span-9 space-y-6">
+                    {selectedUnit ? (
+                        <>
+                            {/* HEADER SETTINGS */}
+                            <Card className={`border-l-4`} style={{ borderLeftColor: selectedUnit.isCondo ? '#101829' : currentNorm.color }}>
+                                <div className="grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
+                                    <div className="md:col-span-1">
+                                        <label className="text-xs font-bold text-slate-400 uppercase block mb-1">Nome</label>
+                                        <input type="text" value={selectedUnit.name} onChange={(e) => updateSelectedUnit('name', e.target.value)} className="w-full font-bold text-lg border-b border-slate-300 outline-none bg-transparent py-1 text-[#101829]" style={{ borderColor: 'transparent', borderBottom: '1px solid #cbd5e1' }}/>
+                                    </div>
+                                    {!selectedUnit.isCondo && (
+                                        <div>
+                                            <label className="text-xs font-bold text-slate-400 uppercase block mb-1">Torre</label>
+                                            <select value={selectedUnit.towerId || ""} onChange={(e) => updateSelectedUnit('towerId', Number(e.target.value))} className="w-full p-1 border rounded bg-white text-sm outline-none">
+                                                {towers.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+                                            </select>
+                                        </div>
+                                    )}
+                                    <div>
+                                        <label className="text-xs font-bold text-slate-400 uppercase block mb-1">{selectedUnit.isCondo ? 'Fator Mult.' : 'Quantidade'}</label>
+                                        <div className="flex items-center gap-2">
+                                            <Users className="w-4 h-4 text-slate-400"/>
+                                            <input type="number" value={selectedUnit.quantity} onChange={(e) => updateSelectedUnit('quantity', Math.max(1, Number(e.target.value)))} className="w-20 p-1 border rounded font-mono outline-none"/>
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <label className="text-xs font-bold text-slate-400 uppercase block mb-1">Tipo</label>
+                                        <div className="flex gap-1">
+                                            <button onClick={() => updateSelectedUnit('isCondo', false)} className={`flex-1 py-1 px-1 rounded text-[10px] font-bold border transition ${!selectedUnit.isCondo ? 'text-white' : 'bg-white text-slate-500 border-slate-200'}`} style={!selectedUnit.isCondo ? { backgroundColor: currentNorm.color, borderColor: currentNorm.color } : {}}>Residencial</button>
+                                            <button onClick={() => updateSelectedUnit('isCondo', true)} className={`flex-1 py-1 px-1 rounded text-[10px] font-bold border transition ${selectedUnit.isCondo ? 'bg-[#101829] text-white border-[#101829]' : 'bg-white text-slate-500 border-slate-200'}`}>Condomínio</button>
+                                        </div>
+                                    </div>
+                                </div>
+                            </Card>
+
+                            <Card>
+                                <SectionTitle icon={Zap} title="1. Iluminação e Tomadas" color={currentNorm.color} />
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                                    <div><label className="block text-sm font-medium mb-1 text-[#101829]">Iluminação Total (kW)</label><input type="number" value={selectedUnit.lightingKw} onChange={(e) => updateSelectedUnit('lightingKw', Number(e.target.value))} className="w-full p-2 border rounded outline-none" /></div>
+                                    <div><label className="block text-sm font-medium mb-1 text-[#101829]">Tomadas Total (kW)</label><input type="number" value={selectedUnit.outletsKw} onChange={(e) => updateSelectedUnit('outletsKw', Number(e.target.value))} className="w-full p-2 border rounded outline-none" /></div>
+                                </div>
+                            </Card>
+
+                            <Card>
+                                <div className="flex justify-between items-center mb-4 border-b pb-2 border-slate-200">
+                                    <SectionTitle icon={Settings} title="2. Eletrodomésticos" color={currentNorm.color} />
+                                    <select className="text-sm border-slate-300 border rounded p-1 max-w-[200px] outline-none" onChange={(e) => { if(e.target.value) { addAppliance(e.target.value); e.target.value = ""; }}}>
+                                        <option value="">+ Adicionar Rápido</option>
+                                        {PRESETS_APARELHOS.map(p => <option key={p.nome} value={p.nome}>{p.nome}</option>)}
+                                        <option value="MANUAL">Outro...</option>
+                                    </select>
+                                </div>
+                                {selectedUnit.appliances.length === 0 ? <div className="text-center py-6 text-slate-400 italic bg-[#F8F8F8] rounded border border-dashed">Nenhum aparelho adicionado.</div> : (
+                                    <div className="space-y-2">
+                                        <div className="grid grid-cols-12 gap-2 text-[10px] uppercase font-bold text-slate-400 px-2">
+                                            <div className="col-span-1">Grupo</div><div className="col-span-5">Descrição</div><div className="col-span-2 text-right">Pot (W)</div><div className="col-span-2 text-center">Qtd</div><div className="col-span-2"></div>
+                                        </div>
+                                        {selectedUnit.appliances.map(app => (
+                                            <div key={app.id} className="grid grid-cols-12 gap-2 items-center bg-white border border-slate-200 p-2 rounded hover:shadow-sm">
+                                                <div className="col-span-1"><span className={`text-[10px] font-bold px-1 rounded uppercase ${app.cat === 'b1' ? 'text-white' : 'bg-slate-100 text-slate-600'}`} style={app.cat === 'b1' ? { backgroundColor: currentNorm.color } : {}}>{app.cat}</span></div>
+                                                <div className="col-span-5"><input type="text" value={app.nome} onChange={(e) => updateItem('appliances', app.id, 'nome', e.target.value)} className="w-full text-sm outline-none bg-transparent text-[#101829]"/></div>
+                                                <div className="col-span-2"><input type="number" value={app.pot} onChange={(e) => updateItem('appliances', app.id, 'pot', Number(e.target.value))} className="w-full text-sm text-right outline-none bg-transparent font-mono text-[#101829]"/></div>
+                                                <div className="col-span-2"><input type="number" value={app.qtd} onChange={(e) => updateItem('appliances', app.id, 'qtd', Number(e.target.value))} className="w-full text-sm text-center outline-none bg-transparent font-bold text-[#101829]"/></div>
+                                                <div className="col-span-2 flex justify-end"><button onClick={() => removeItem('appliances', app.id)} className="text-slate-300 hover:text-red-500"><Trash2 className="w-4 h-4"/></button></div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+                            </Card>
+
+                            <Card>
+                                <div className="flex justify-between items-center mb-4 border-b pb-2 border-slate-200">
+                                    <SectionTitle icon={Zap} title="3. Ar Condicionado" color={currentNorm.color} />
+                                    <select className="text-sm border-slate-300 border rounded p-1 max-w-[200px] outline-none" onChange={(e) => { if (e.target.value) { const preset = PRESETS_AC.find(p => p.btu === e.target.value); if (preset) addAC(preset.btu, preset.pot); e.target.value = ""; }}}>
+                                        <option value="">+ Adicionar Rápido</option>
+                                        {PRESETS_AC.map(p => (<option key={p.btu} value={p.btu}>{p.btu} BTU ({p.pot}W)</option>))}
+                                    </select>
+                                </div>
+                                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                                    {selectedUnit.acs.map(ac => (
+                                        <div key={ac.id} className="bg-[#F8F8F8] border border-slate-200 p-3 rounded flex flex-col items-center relative group transition-colors hover:border-current" style={{ borderColor: 'transparent' }}>
+                                            <span className="text-xs font-bold text-slate-500 mb-1">Split {ac.btu}</span>
+                                            <span className="text-xs text-slate-400 mb-2">{ac.pot} W</span>
+                                            <div className="flex items-center gap-2"><span className="text-xs text-slate-500">Qtd:</span><input type="number" value={ac.qtd} onChange={(e) => updateItem('acs', ac.id, 'qtd', Number(e.target.value))} className="w-10 p-1 text-center border rounded text-sm text-[#101829] outline-none"/></div>
+                                            <button onClick={() => removeItem('acs', ac.id)} className="absolute top-1 right-1 text-slate-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition"><Trash2 className="w-3 h-3"/></button>
+                                        </div>
+                                    ))}
+                                    {selectedUnit.acs.length === 0 && <div className="col-span-full text-center text-xs text-slate-400 py-2">Sem ar condicionado.</div>}
+                                </div>
+                            </Card>
+
+                            <Card>
+                                <div className="flex justify-between items-center mb-4 border-b pb-2 border-slate-200">
+                                    <SectionTitle icon={Hammer} title="4. Motores e Bombas" color={currentNorm.color} />
+                                    <select className="text-sm border-slate-300 border rounded p-1 max-w-[200px] outline-none" onChange={(e) => { if (e.target.value) { addMotor(e.target.value === "MANUAL" ? undefined : e.target.value); e.target.value = ""; }}}>
+                                        <option value="">+ Adicionar Motor</option>
+                                        {PRESETS_MOTORES.map(p => (<option key={p.nome} value={p.nome}>{p.nome}</option>))}
+                                        <option value="MANUAL">Manual...</option>
+                                    </select>
+                                </div>
+                                <div className="space-y-2">
+                                    {selectedUnit.motors.length === 0 ? <div className="text-center py-4 text-xs text-slate-400 italic bg-[#F8F8F8] rounded border border-dashed">Nenhum motor (Aplicação: 100% maior motor, 70% demais)</div> : (
+                                        selectedUnit.motors.map(m => (
+                                            <div key={m.id} className="grid grid-cols-12 gap-2 items-center bg-white border border-slate-200 p-2 rounded hover:shadow-sm">
+                                                <div className="col-span-5"><input type="text" value={m.nome} onChange={(e) => updateItem('motors', m.id, 'nome', e.target.value)} className="w-full text-sm outline-none bg-transparent text-[#101829]"/></div>
+                                                <div className="col-span-3 flex items-center gap-1"><input type="number" value={m.power} onChange={(e) => updateItem('motors', m.id, 'power', Number(e.target.value))} className="w-full text-sm text-right outline-none bg-transparent font-mono text-[#101829]"/><select value={m.unit} onChange={(e) => updateItem('motors', m.id, 'unit', e.target.value)} className="text-xs border-none bg-transparent font-bold text-slate-500"><option value="cv">CV</option><option value="hp">HP</option><option value="kw">kW</option></select></div>
+                                                <div className="col-span-2"><input type="number" value={m.qtd} onChange={(e) => updateItem('motors', m.id, 'qtd', Number(e.target.value))} className="w-full text-sm text-center outline-none bg-transparent font-bold text-[#101829]"/></div>
+                                                <div className="col-span-2 flex justify-end"><button onClick={() => removeItem('motors', m.id)} className="text-slate-300 hover:text-red-500"><Trash2 className="w-4 h-4"/></button></div>
+                                            </div>
+                                        ))
+                                    )}
+                                </div>
+                            </Card>
+
+                            <Card>
+                                <div className="flex justify-between items-center mb-4 border-b pb-2 border-slate-200">
+                                    <SectionTitle icon={Activity} title="5. Outras Cargas" color={currentNorm.color} />
+                                    <button onClick={addSpecial} className="text-xs bg-[#101829] text-white px-2 py-1 rounded hover:bg-slate-800">+ Adicionar</button>
+                                </div>
+                                <div className="space-y-2">
+                                    {selectedUnit.specialLoads.length === 0 ? <div className="text-center py-4 text-xs text-slate-400 italic bg-[#F8F8F8] rounded border border-dashed">Nenhuma carga especial</div> : (
+                                        selectedUnit.specialLoads.map(s => (
+                                            <div key={s.id} className="grid grid-cols-12 gap-2 items-center bg-white border border-slate-200 p-2 rounded hover:shadow-sm">
+                                                <div className="col-span-4"><input type="text" value={s.nome} onChange={(e) => updateItem('specialLoads', s.id, 'nome', e.target.value)} className="w-full text-sm outline-none bg-transparent text-[#101829]"/></div>
+                                                <div className="col-span-3 flex items-center gap-1"><input type="number" value={s.power} onChange={(e) => updateItem('specialLoads', s.id, 'power', Number(e.target.value))} className="w-full text-sm text-right outline-none bg-transparent font-mono text-[#101829]"/><select value={s.unit} onChange={(e) => updateItem('specialLoads', s.id, 'unit', e.target.value)} className="text-xs border-none bg-transparent font-bold text-slate-500"><option value="kw">kW</option><option value="cv">CV</option><option value="hp">HP</option></select></div>
+                                                <div className="col-span-2"><input type="number" value={s.qtd} onChange={(e) => updateItem('specialLoads', s.id, 'qtd', Number(e.target.value))} className="w-full text-sm text-center outline-none bg-transparent font-bold text-[#101829]"/></div>
+                                                <div className="col-span-2"><input type="number" value={s.fd} onChange={(e) => updateItem('specialLoads', s.id, 'fd', Number(e.target.value))} className="w-full text-sm text-center outline-none bg-transparent font-bold text-[#C52D48]"/></div>
+                                                <div className="col-span-1 flex justify-end"><button onClick={() => removeItem('specialLoads', s.id)} className="text-slate-300 hover:text-red-500"><Trash2 className="w-4 h-4"/></button></div>
+                                            </div>
+                                        ))
+                                    )}
+                                </div>
+                            </Card>
+                        </>
+                    ) : <div className="h-full flex items-center justify-center text-slate-400 italic">Selecione ou crie uma unidade à esquerda para editar.</div>}
+                </div>
+             </div>
+        )}
+
+        {/* SUBSTATION AND REPORT TABS REMAIN SIMILAR, USING currentNorm.color */}
+        {activeTab === 'substation' && (
+            <div className="animate-in fade-in duration-300 max-w-6xl mx-auto space-y-8">
+                <div className="bg-white p-6 rounded-lg shadow-sm border border-slate-200">
+                    <div className="flex justify-between items-center border-b border-slate-200 pb-4 mb-4">
+                        <div className="flex items-center gap-3">
+                            <div className="p-2 rounded text-white" style={{ backgroundColor: currentNorm.color }}><Server className="w-6 h-6"/></div>
+                            <div><h2 className="text-xl font-bold text-[#101829]">Subestação</h2><p className="text-sm text-slate-500">Distribuição de Cargas</p></div>
+                        </div>
+                        <button onClick={addTrafo} className="flex items-center gap-2 text-white px-4 py-2 rounded transition-colors shadow" style={{ backgroundColor: currentNorm.color }}><Plus className="w-4 h-4"/> Adicionar Transformador</button>
+                    </div>
+                    {/* ... (Logic same as previous, just styles) ... */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+                        <div>
+                            <h3 className="text-sm font-bold text-[#101829] uppercase mb-3 flex items-center gap-2"><Layers className="w-4 h-4"/> Distribuição</h3>
+                            <div className="space-y-3">
+                                {towers.map(tower => (
+                                    <div key={tower.id} className="flex items-center justify-between bg-[#F8F8F8] p-3 rounded border border-slate-200">
+                                        <div className="flex flex-col"><span className="font-bold text-[#101829]">{tower.name}</span><span className="text-xs text-slate-500">Demanda: {results.perTower.find(pt => pt.tower.id === tower.id)?.D_Total.toFixed(2)} kVA</span></div>
+                                        <select value={loadAssignments[`tower_${tower.id}`] || 1} onChange={(e) => assignLoad(`tower_${tower.id}`, Number(e.target.value))} className="p-2 border rounded text-sm bg-white text-[#101829] outline-none">{transformers.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</select>
+                                    </div>
+                                ))}
+                                <div className="flex items-center justify-between bg-orange-50 p-3 rounded border border-orange-200">
+                                    <div className="flex flex-col"><span className="font-bold text-orange-900">Carga Condomínio</span><span className="text-xs text-orange-700">Demanda: {results.globalRes.condoDemandSum.toFixed(2)} kVA</span></div>
+                                    <select value={loadAssignments['condo'] || 1} onChange={(e) => assignLoad('condo', Number(e.target.value))} className="p-2 border rounded text-sm bg-white text-[#101829] outline-none">{transformers.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</select>
+                                </div>
+                            </div>
+                        </div>
+                        <div>
+                            <h3 className="text-sm font-bold text-[#101829] uppercase mb-3 flex items-center gap-2"><Activity className="w-4 h-4"/> Dimensionamento</h3>
+                            <div className="space-y-4">
+                                {results.perTrafo.map((res) => (
+                                    <div key={res.trafo.id} className="border border-slate-300 rounded-lg overflow-hidden bg-white shadow-sm">
+                                        <div className="bg-[#101829] text-white px-4 py-2 flex justify-between items-center"><span className="font-bold">{res.trafo.name}</span>{transformers.length > 1 && <button onClick={() => removeTrafo(res.trafo.id)} className="text-slate-400 hover:text-red-500"><Trash2 className="w-4 h-4"/></button>}</div>
+                                        <div className="p-4 grid grid-cols-2 gap-4">
+                                            <div><span className="text-xs text-slate-500 block">Cargas</span><div className="flex flex-wrap gap-1 mt-1">{res.assignedItems.length > 0 ? res.assignedItems.map((item, idx) => <span key={idx} className="text-[10px] bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded">{item}</span>) : <span className="text-xs text-slate-400 italic">Nenhuma</span>}</div></div>
+                                            <div className="text-right"><span className="text-xs text-slate-500 block">Demanda</span><span className="text-xl font-mono font-bold text-[#101829]">{res.demandKVA.toFixed(2)} kVA</span></div>
+                                        </div>
+                                        <div className="bg-[#F8F8F8] px-4 py-3 border-t border-slate-200 flex justify-between items-center">
+                                            <div className="flex flex-col"><span className="text-xs font-bold uppercase" style={{ color: currentNorm.color }}>Sugestão</span><span className="text-2xl font-bold text-[#101829]">{res.standard} kVA</span></div>
+                                            <div className="text-right"><span className="block text-xs font-bold text-slate-500">Carregamento</span><span className={`font-mono font-bold ${res.loading > 100 ? 'text-red-600' : 'text-green-600'}`}>{res.loading.toFixed(1)}%</span></div>
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        )}
+
+        {activeTab === 'report' && (
+             <div className="max-w-4xl mx-auto bg-white shadow-xl rounded-xl overflow-hidden animate-in fade-in slide-in-from-bottom-4 duration-500 report-container">
+                <div className="p-8 border-b border-slate-200 bg-[#F8F8F8] no-print">
+                    <div className="flex justify-between items-start">
+                        <div><h2 className="text-2xl font-bold text-[#101829]">Memorial de Cálculo de Demanda</h2><p className="text-slate-500 text-sm mt-1">{currentNorm.name} - {currentNorm.desc}</p></div>
+                        <div className="flex gap-2">
+                            <button className="flex items-center gap-2 text-sm text-white px-4 py-2 rounded transition" style={{ backgroundColor: currentNorm.color }} onClick={exportToDoc}><FileType className="w-4 h-4" /> Exportar .DOC</button>
+                            <button className="flex items-center gap-2 text-sm bg-[#101829] text-white px-4 py-2 rounded hover:bg-slate-800 transition" onClick={() => window.print()}><Printer className="w-4 h-4" /> Imprimir / PDF</button>
+                        </div>
+                    </div>
+                </div>
+                
+                <div className="hidden print:block p-8 border-b border-slate-300">
+                    <h2 className="text-2xl font-bold text-[#101829]">Memorial de Cálculo de Demanda</h2>
+                    <p className="text-slate-600">{currentNorm.name}</p>
+                </div>
+
+                <div id="report-content" className="p-8 space-y-10">
+                    <section className="break-inside-avoid">
+                        <h3 className="text-lg font-bold text-[#101829] border-b border-slate-200 pb-2 mb-4 flex items-center gap-2">1. Detalhamento das Cargas por Unidade</h3>
+                        <div className="space-y-8">
+                            {units.map((u, idx) => {
+                                const calc = calculateUnitDemand(u);
+                                const towerName = u.isCondo ? '-' : (towers.find(t => t.id === u.towerId)?.name || 'N/A');
+                                return (
+                                    <div key={u.id} className="border border-slate-200 rounded-lg overflow-hidden break-inside-avoid">
+                                        <div className="bg-[#F8F8F8] px-4 py-2 border-b border-slate-200 flex justify-between items-center">
+                                            <div className="flex items-center gap-2"><span className="font-bold text-[#101829]">{idx + 1}. {u.name}</span>{!u.isCondo && <span className="text-[10px] bg-[#101829] text-white px-1.5 py-0.5 rounded">{towerName}</span>}<span style={{ fontSize: '10px', color: !u.isCondo ? currentNorm.color : '#101829', borderColor: !u.isCondo ? currentNorm.color : '#cbd5e1' }} className={`px-1.5 py-0.5 rounded uppercase font-bold border ${u.isCondo ? 'bg-[#101829]/10' : 'bg-current/10'}`}>{u.isCondo ? 'Condomínio (D2)' : 'Residencial (D1)'}</span></div>
+                                            <div className="text-sm text-slate-500">{u.isCondo ? 'Fator Mult:' : 'Qtd:'} <strong>{u.quantity}</strong></div>
+                                        </div>
+                                        <table className="w-full">
+                                            <thead><tr className="bg-[#F8F8F8] text-xs text-slate-400 uppercase text-left"><th className="pl-4 py-2 font-medium">Categoria</th><th className="pr-2 py-2 font-medium text-right">Carga Instalada (kW)</th><th className="px-2 py-2 font-medium text-center">Fator / Critério</th><th className="pr-4 py-2 font-medium text-right">Demanda (kVA)</th></tr></thead>
+                                            <tbody>
+                                                <ReportRow label="Iluminação + Tomadas" installed={(u.lightingKw + u.outletsKw).toFixed(2)} details="Norma (Ilum/Tom)" demand={calc.demIlum.toFixed(2)} />
+                                                <ReportRow label="Aparelhos" installed={calc.details.installedAparelhosKw.toFixed(2)} details="Fator Aparelhos" demand={calc.demAparelhos.toFixed(2)} />
+                                                <ReportRow label="Ar Condicionado" installed={calc.details.installedACKw.toFixed(2)} details={u.isCondo ? "100%" : "Fator AC"} demand={calc.demAC.toFixed(2)} />
+                                                {calc.details.installedMotorsKw > 0 && <ReportRow label="Motores / Bombas" installed={calc.details.installedMotorsKw.toFixed(2)} details="100% Maior / 70% Rest" demand={calc.demMotorsKw.toFixed(2)} />}
+                                                {calc.details.installedSpecialKw > 0 && <ReportRow label="Cargas Especiais" installed={calc.details.installedSpecialKw.toFixed(2)} details="Manual" demand={calc.demSpecialKw.toFixed(2)} />}
+                                                <tr className="bg-[#F8F8F8] border-t border-slate-300 font-bold total-row"><td className="pl-4 py-2 text-[#101829]">Total Unitário</td><td className="pr-2 py-2 text-right text-slate-600">{calc.totalInstalledKw.toFixed(2)} kW</td><td className="px-2 py-2"></td><td className="pr-4 py-2 text-right" style={{ color: currentNorm.color }}>{calc.totalDemandKVA.toFixed(2)} kVA</td></tr>
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    </section>
+                    
+                    {showSubstation && (
+                        <section className="break-inside-avoid">
+                             <h3 className="text-lg font-bold text-[#101829] border-b border-slate-200 pb-2 mb-4 flex items-center gap-2">2. Subestação e Transformadores</h3>
+                             <div className="grid grid-cols-1 gap-4">
+                                {results.perTrafo.map((res) => (
+                                    <div key={res.trafo.id} className="border border-slate-300 rounded p-4 bg-[#F8F8F8] break-inside-avoid flex justify-between items-center">
+                                        <div><h4 className="font-bold text-lg text-[#101829] mb-1">{res.trafo.name}</h4><div className="text-sm text-slate-600"><strong>Cargas:</strong> {res.assignedItems.join(', ')}</div></div>
+                                        <div className="text-right"><div className="text-sm text-slate-500">Demanda Calc: <strong>{res.demandKVA.toFixed(2)} kVA</strong></div><div className="text-lg font-bold" style={{ color: currentNorm.color }}>Trafo Sugerido: {res.standard} kVA</div><div className="text-xs text-slate-400">Carregamento: {res.loading.toFixed(1)}%</div></div>
+                                    </div>
+                                ))}
+                             </div>
+                        </section>
+                    )}
+
+                    <section className="break-inside-avoid">
+                        <h3 className="text-lg font-bold text-[#101829] border-b border-slate-200 pb-2 mb-4 flex items-center gap-2">{showSubstation ? '3' : '2'}. Resumo Global do Empreendimento</h3>
+                        <div className="bg-[#F8F8F8] border border-slate-200 rounded-lg p-6">
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-6 text-center">
+                                <div><div className="text-xs text-slate-500 uppercase font-bold mb-1">Carga Instalada Total</div><div className="text-xl font-mono text-[#101829]">{results.globalRes.totalInstalledLoad.toFixed(2)} kW</div></div>
+                                <div><div className="text-xs text-slate-500 uppercase font-bold mb-1">Fator Diversidade Global</div><div className="text-xl font-mono" style={{ color: currentNorm.color }}>{results.globalRes.fd.toFixed(2)}</div></div>
+                                <div><div className="text-xs text-slate-500 uppercase font-bold mb-1">Demanda Final Calculada</div><div className="text-3xl font-mono font-bold" style={{ color: currentNorm.color }}>{results.globalRes.D_Total.toFixed(2)} kVA</div></div>
+                            </div>
+                        </div>
+                    </section>
+                </div>
+             </div>
+        )}
+
+      </main>
+    </div>
+  );
+}
